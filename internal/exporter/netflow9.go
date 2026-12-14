@@ -189,9 +189,6 @@ func (e *NetFlowV9Exporter) sendBatch(batch []*flow.Record) {
 	defer e.mu.Unlock()
 
 	uptime := uint32(time.Since(e.bootTime).Milliseconds())
-	recordSize := 200
-	flowSetLen := uint16(4 + (len(batch) * recordSize))
-
 	buf := new(bytes.Buffer)
 	hdr := NetFlowV9Header{
 		Version:      9,
@@ -206,7 +203,7 @@ func (e *NetFlowV9Exporter) sendBatch(batch []*flow.Record) {
 
 	// FlowSet ID 257 = Data FlowSet
 	_ = binary.Write(buf, binary.BigEndian, uint16(257))
-	_ = binary.Write(buf, binary.BigEndian, flowSetLen)
+	_ = binary.Write(buf, binary.BigEndian, uint16(0)) // FlowSet Length, set once the records and padding are written
 
 	for _, r := range batch {
 		src4 := r.SrcIP.To4()
@@ -332,8 +329,10 @@ func (e *NetFlowV9Exporter) sendBatch(batch []*flow.Record) {
 	for buf.Len()%4 != 0 {
 		buf.WriteByte(0)
 	}
+	pkt := buf.Bytes()
+	binary.BigEndian.PutUint16(pkt[22:24], uint16(len(pkt)-20))
 
-	_, _ = e.conn.Write(buf.Bytes())
+	_, _ = e.conn.Write(pkt)
 }
 
 func (e *NetFlowV9Exporter) Close() error {
