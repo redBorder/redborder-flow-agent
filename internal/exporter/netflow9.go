@@ -124,7 +124,7 @@ func (e *NetFlowV9Exporter) sendTemplate() {
 	// 307: TAG2_NAME (16)
 	// 308: JA4_FINGERPRINT (36)
 	// 309: OS_NAME (16)
-	// Total record length = 4+4+6+6+2+2+2+1+1+4+4+1+4+4+4+16+32+1+4+16+16+16+36+16 = 200 bytes
+	// Total record length = 4+4+6+6+2+2+2+1+1+4+4+1+4+4+4+16+32+1+4+16+16+16+36+16 = 202 bytes
 	fields := []NetFlowV9Field{
 		{8, 4},   // Src IP
 		{12, 4},  // Dst IP
