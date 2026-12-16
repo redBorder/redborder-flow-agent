@@ -121,6 +121,7 @@ func (e *IPFIXExporter) sendTemplate() {
 	// 307: tag2Name (16 bytes)
 	// 308: ja4Fingerprint (36 bytes)
 	// 309: osName (16 bytes)
+	// Total record length = 4+4+6+6+2+2+2+1+1+8+8+1+4+4+4+16+32+1+4+16+16+16+36+16 = 210 bytes
 	fields := []IPFIXField{
 		{8, 4},   // Src IP
 		{12, 4},  // Dst IP
@@ -182,16 +183,12 @@ func (e *IPFIXExporter) sendBatch(batch []*flow.Record) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
-	// Record size: 4+4+6+6+2+2+2+1+1+8+8+1+4+4+4+16+32+1+4+16+16+16+36+16 = 210 bytes
-	recordSize := 210
-	setLen := uint16(4 + (len(batch) * recordSize))
-
 	buf := new(bytes.Buffer)
 	buf.Write(make([]byte, 16)) // Placeholder for IPFIX Header
 
 	// Set ID 260 = Data Set for Template 260
 	_ = binary.Write(buf, binary.BigEndian, uint16(260))
-	_ = binary.Write(buf, binary.BigEndian, setLen)
+	_ = binary.Write(buf, binary.BigEndian, uint16(0)) // Set Length, set once the records are written
 
 	for _, r := range batch {
 		src4 := r.SrcIP.To4()
@@ -317,6 +314,7 @@ func (e *IPFIXExporter) sendBatch(batch []*flow.Record) {
 	binary.BigEndian.PutUint32(data[4:8], uint32(time.Now().Unix()))
 	binary.BigEndian.PutUint32(data[8:12], e.seq)
 	binary.BigEndian.PutUint32(data[12:16], e.cfg.SourceID)
+	binary.BigEndian.PutUint16(data[18:20], uint16(len(data)-16))
 
 	e.seq += uint32(len(batch))
 	_, _ = e.conn.Write(data)
