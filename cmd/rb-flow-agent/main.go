@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/signal"
 	"runtime"
+	"sync"
 	"syscall"
 	"time"
 
@@ -266,8 +267,15 @@ func main() {
 		os.Exit(1)
 	}
 
+	// Goroutines that emit flows, they must end before the export channel is closed
+	var producers sync.WaitGroup
+
 	// Start Background Flow Cleaner & Exporter
-	go flowTable.StartCleaner(ctx)
+	producers.Add(1)
+	go func() {
+		defer producers.Done()
+		flowTable.StartCleaner(ctx)
+	}()
 	go func() {
 		if err := exp.Start(ctx, flowTable.ExportChan()); err != nil {
 			logger.Error("Exporter terminated with error", "err", err)
@@ -275,7 +283,9 @@ func main() {
 	}()
 
 	// Ingestion loop: Forward decoded packets from Capture -> Flow Table
+	producers.Add(1)
 	go func() {
+		defer producers.Done()
 		for {
 			select {
 			case <-ctx.Done():
@@ -331,10 +341,13 @@ func main() {
 	sig := <-sigChan
 	logger.Info("Received signal, shutting down gracefully...", "signal", sig)
 
-	cancel()                  // 1. Cancel background routines and timers immediately
-	capEngine.Close()         // 2. Close capture sockets
+	cancel()          // 1. Cancel background routines and timers immediately
+	capEngine.Close() // 2. Close capture sockets
+	producers.Wait()
 	flowTable.FlushAndClose() // 3. Flush remaining flows and close export channel
 	time.Sleep(100 * time.Millisecond)
-	exp.Close() // 4. Close exporter socket
+	if err := exp.Close(); err != nil { // 4. Close exporter
+		logger.Error("Failed to close exporter", "err", err)
+	}
 	logger.Info("redborder-flow-agent stopped successfully")
 }
