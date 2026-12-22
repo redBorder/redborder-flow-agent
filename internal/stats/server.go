@@ -23,6 +23,7 @@ type Snapshot struct {
 	ActiveFlows           int     `json:"active_flows"`
 	ExportedFlows         uint64  `json:"exported_flows"`
 	ExportErrors          uint64  `json:"export_errors"`
+	ExportDroppedFlows    uint64  `json:"export_dropped_flows"`
 	FlowsDroppedTableFull uint64  `json:"flows_dropped_table_full"`
 	TCPHandshakes         uint64  `json:"tcp_handshakes"`
 	OpenPortsDetected     uint64  `json:"open_ports_detected"`
@@ -44,6 +45,7 @@ type Collector struct {
 	packetsDropped        uint64
 	exportedFlows         uint64
 	exportErrors          uint64
+	exportDroppedFlows    uint64
 	flowsDroppedTableFull uint64
 	tcpHandshakes         uint64
 	openPortsDetected     uint64
@@ -82,6 +84,11 @@ func (c *Collector) IncExportedFlows(n uint64) {
 
 func (c *Collector) IncExportErrors() {
 	atomic.AddUint64(&c.exportErrors, 1)
+}
+
+// AddExportDroppedFlows counts flows the exporter discarded without delivering them.
+func (c *Collector) AddExportDroppedFlows(n uint64) {
+	atomic.AddUint64(&c.exportDroppedFlows, n)
 }
 
 func (c *Collector) IncFlowsDroppedTableFull() {
@@ -123,6 +130,7 @@ func (c *Collector) GetSnapshot() Snapshot {
 		ActiveFlows:           active,
 		ExportedFlows:         atomic.LoadUint64(&c.exportedFlows),
 		ExportErrors:          atomic.LoadUint64(&c.exportErrors),
+		ExportDroppedFlows:    atomic.LoadUint64(&c.exportDroppedFlows),
 		FlowsDroppedTableFull: atomic.LoadUint64(&c.flowsDroppedTableFull),
 		TCPHandshakes:         atomic.LoadUint64(&c.tcpHandshakes),
 		OpenPortsDetected:     atomic.LoadUint64(&c.openPortsDetected),

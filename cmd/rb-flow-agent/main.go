@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/signal"
 	"runtime"
+	"sync"
 	"syscall"
 	"time"
 
@@ -26,13 +27,16 @@ func main() {
 	configPath := flag.String("config", "", "Path to YAML/JSON configuration file")
 	ifaceFlag := flag.String("iface", "", "Network interface to capture (overrides config)")
 	pcapFlag := flag.String("pcap", "", "Offline PCAP file to read for testing")
-	exporterFlag := flag.String("exporter", "", "Exporter type: netflow5|netflow9|ipfix|sflow|kafka|stdout")
+	exporterFlag := flag.String("exporter", "", "Exporter type: netflow5|netflow9|ipfix|sflow|kafka|http2k|stdout")
 	flowModeFlag := flag.String("mode", "", "Flow mode: unidirectional|bidirectional (default: unidirectional)")
 	inactiveTimeoutFlag := flag.Int("inactive-timeout", 0, "Inactive flow timeout in seconds (default: 15s)")
 	activeTimeoutFlag := flag.Int("active-timeout", 0, "Active flow timeout in seconds (default: 60s)")
 	targetFlag := flag.String("target", "", "Collector IP address")
 	portFlag := flag.Int("port", 0, "Collector port")
 	kafkaBrokersFlag := flag.String("kafka-brokers", "", "Comma-separated Kafka brokers (e.g. localhost:9092)")
+	http2kURLFlag := flag.String("http2k-url", "", "http2k endpoint (https://http2k.<cdomain>/rbdata/<sensor_uuid>/rb_flow)")
+	http2kCAFileFlag := flag.String("http2k-ca-file", "", "PEM file with the CA that signs the http2k certificate (default: system CAs)")
+	http2kInsecureFlag := flag.Bool("http2k-insecure", false, "Don't verify the http2k certificate")
 	kafkaTopicFlag := flag.String("kafka-topic", "", "Kafka topic for JSON flow stream")
 	sensorFlag := flag.String("sensor", "", "Default sensor name")
 	sensorNameFlag := flag.String("sensor-name", "", "Default sensor name (alias)")
@@ -61,6 +65,7 @@ func main() {
 		fmt.Fprintf(os.Stderr, "\nSupported Exporter Formats (-exporter):\n")
 		fmt.Fprintf(os.Stderr, "  stdout    - Print formatted JSON flow records directly to standard output\n")
 		fmt.Fprintf(os.Stderr, "  kafka     - Stream enriched JSON flow records directly to Apache Kafka\n")
+		fmt.Fprintf(os.Stderr, "  http2k    - POST enriched JSON flow records to the redborder manager over HTTPS\n")
 		fmt.Fprintf(os.Stderr, "  ipfix     - IPFIX (RFC 7011) with MAC, VLAN, open port and website IEs\n")
 		fmt.Fprintf(os.Stderr, "  netflow9  - NetFlow v9 template-based export\n")
 		fmt.Fprintf(os.Stderr, "  netflow5  - Standards-compliant NetFlow v5 (IPv4)\n")
@@ -158,6 +163,15 @@ func main() {
 	}
 	if *kafkaTopicFlag != "" {
 		cfg.Kafka.Topic = *kafkaTopicFlag
+	}
+	if *http2kURLFlag != "" {
+		cfg.HTTP2K.URL = *http2kURLFlag
+	}
+	if *http2kCAFileFlag != "" {
+		cfg.HTTP2K.CAFile = *http2kCAFileFlag
+	}
+	if *http2kInsecureFlag {
+		cfg.HTTP2K.Insecure = true
 	}
 	if *sensorFlag != "" {
 		cfg.Sensor = *sensorFlag
@@ -266,8 +280,15 @@ func main() {
 		os.Exit(1)
 	}
 
+	// Goroutines that emit flows, they must end before the export channel is closed
+	var producers sync.WaitGroup
+
 	// Start Background Flow Cleaner & Exporter
-	go flowTable.StartCleaner(ctx)
+	producers.Add(1)
+	go func() {
+		defer producers.Done()
+		flowTable.StartCleaner(ctx)
+	}()
 	go func() {
 		if err := exp.Start(ctx, flowTable.ExportChan()); err != nil {
 			logger.Error("Exporter terminated with error", "err", err)
@@ -275,7 +296,9 @@ func main() {
 	}()
 
 	// Ingestion loop: Forward decoded packets from Capture -> Flow Table
+	producers.Add(1)
 	go func() {
+		defer producers.Done()
 		for {
 			select {
 			case <-ctx.Done():
@@ -299,6 +322,8 @@ func main() {
 	var destinationInfo string
 	if cfg.Exporter.Type == "kafka" {
 		destinationInfo = fmt.Sprintf("Brokers: %v, Topic: %s", cfg.Kafka.Brokers, cfg.Kafka.Topic)
+	} else if cfg.Exporter.Type == "http2k" {
+		destinationInfo = cfg.HTTP2K.URL
 	} else if cfg.Exporter.Type == "stdout" {
 		destinationInfo = "stdout (JSON lines)"
 	} else {
@@ -331,10 +356,13 @@ func main() {
 	sig := <-sigChan
 	logger.Info("Received signal, shutting down gracefully...", "signal", sig)
 
-	cancel()                  // 1. Cancel background routines and timers immediately
-	capEngine.Close()         // 2. Close capture sockets
+	cancel()          // 1. Cancel background routines and timers immediately
+	capEngine.Close() // 2. Close capture sockets
+	producers.Wait()
 	flowTable.FlushAndClose() // 3. Flush remaining flows and close export channel
 	time.Sleep(100 * time.Millisecond)
-	exp.Close() // 4. Close exporter socket
+	if err := exp.Close(); err != nil { // 4. Close exporter, http2k waits here for the pending flows
+		logger.Error("Failed to close exporter", "err", err)
+	}
 	logger.Info("redborder-flow-agent stopped successfully")
 }

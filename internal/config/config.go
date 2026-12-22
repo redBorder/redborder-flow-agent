@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"net/url"
 	"os"
 	"strings"
 
@@ -27,6 +28,7 @@ type Config struct {
 	Flow             FlowConfig        `yaml:"flow" json:"flow"`
 	Exporter         ExporterConfig    `yaml:"exporter" json:"exporter"`
 	Kafka            KafkaConfig       `yaml:"kafka" json:"kafka"`
+	HTTP2K           HTTP2KConfig      `yaml:"http2k" json:"http2k"`
 	Stats            StatsConfig       `yaml:"stats" json:"stats"`
 }
 
@@ -76,7 +78,7 @@ type FlowConfig struct {
 
 // ExporterConfig configures flow protocol export (NetFlow v5, v9, IPFIX, sFlow, Kafka, stdout).
 type ExporterConfig struct {
-	Type                string `yaml:"type" json:"type"` // "netflow5", "netflow9", "ipfix", "sflow", "kafka", "stdout"
+	Type                string `yaml:"type" json:"type"` // "netflow5", "netflow9", "ipfix", "sflow", "kafka", "http2k", "stdout"
 	Target              string `yaml:"target" json:"target"`
 	Port                int    `yaml:"port" json:"port"`
 	EngineID            uint8  `yaml:"engine_id" json:"engine_id"`
@@ -94,6 +96,68 @@ type KafkaConfig struct {
 	TelemetryTopic string   `yaml:"telemetry_topic,omitempty" json:"telemetry_topic"` // Optional separate topic
 	BatchSize      int      `yaml:"batch_size" json:"batch_size"`
 	Compression    string   `yaml:"compression" json:"compression"`                   // "gzip", "snappy", "lz4", "zstd", "none"
+}
+
+// HTTP2KConfig defines the output to the redborder manager http2k over HTTPS.
+type HTTP2KConfig struct {
+	URL         string `yaml:"url" json:"url"`         // https://http2k.<cdomain>/rbdata/<sensor_uuid>/rb_flow
+	CAFile      string `yaml:"ca_file" json:"ca_file"` // PEM with the only CAs to trust (empty = system CAs)
+	Insecure    bool   `yaml:"insecure" json:"insecure"`
+	BatchSize   int    `yaml:"batch_size" json:"batch_size"` // Flows per request
+	QueueSize   int    `yaml:"queue_size" json:"queue_size"` // Flows waiting to be sent, the next ones are discarded
+	Workers     int    `yaml:"workers" json:"workers"`
+	TimeoutSec  int    `yaml:"timeout_sec" json:"timeout_sec"` // Per request
+	MaxRetries  int    `yaml:"max_retries" json:"max_retries"` // Per batch (0 = no retries)
+	Compression string `yaml:"compression" json:"compression"` // "zlib", "none"
+}
+
+// Validate checks the URL and compression and replaces out of range values with the defaults.
+func (h *HTTP2KConfig) Validate() error {
+	u, err := url.Parse(h.URL)
+	if err != nil {
+		return fmt.Errorf("invalid http2k url: %w", err)
+	}
+	if (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+		return fmt.Errorf("invalid http2k url %q (must be https://<host>/rbdata/<sensor_uuid>/<topic>)", h.URL)
+	}
+
+	def := defaultHTTP2KConfig()
+	if h.BatchSize <= 0 {
+		h.BatchSize = def.BatchSize
+	}
+	if h.QueueSize <= 0 {
+		h.QueueSize = def.QueueSize
+	}
+	if h.Workers <= 0 {
+		h.Workers = def.Workers
+	}
+	if h.TimeoutSec <= 0 {
+		h.TimeoutSec = def.TimeoutSec
+	}
+	if h.MaxRetries < 0 {
+		h.MaxRetries = def.MaxRetries
+	}
+
+	h.Compression = strings.ToLower(h.Compression)
+	switch h.Compression {
+	case "":
+		h.Compression = def.Compression
+	case "zlib", "none":
+	default:
+		return fmt.Errorf("invalid http2k compression %q (must be zlib or none)", h.Compression)
+	}
+	return nil
+}
+
+func defaultHTTP2KConfig() HTTP2KConfig {
+	return HTTP2KConfig{
+		BatchSize:   1000,
+		QueueSize:   100000,
+		Workers:     2,
+		TimeoutSec:  10,
+		MaxRetries:  10,
+		Compression: "zlib",
+	}
 }
 
 // SystemConfig defines process-level runtime configuration.
@@ -162,6 +226,7 @@ func DefaultConfig() *Config {
 			BatchSize:   100,
 			Compression: "snappy",
 		},
+		HTTP2K: defaultHTTP2KConfig(),
 	}
 }
 
@@ -239,11 +304,12 @@ func (c *Config) Validate() error {
 		"ipfix":    true,
 		"sflow":    true,
 		"kafka":    true,
+		"http2k":   true,
 		"stdout":   true,
 	}
 	c.Exporter.Type = strings.ToLower(c.Exporter.Type)
 	if !validExporters[c.Exporter.Type] {
-		return fmt.Errorf("invalid exporter type %q (must be netflow5, netflow9, ipfix, sflow, kafka, or stdout)", c.Exporter.Type)
+		return fmt.Errorf("invalid exporter type %q (must be netflow5, netflow9, ipfix, sflow, kafka, http2k, or stdout)", c.Exporter.Type)
 	}
 
 	if c.Exporter.Type == "kafka" {
@@ -252,6 +318,10 @@ func (c *Config) Validate() error {
 		}
 		if c.Kafka.Topic == "" {
 			c.Kafka.Topic = "rb-flows"
+		}
+	} else if c.Exporter.Type == "http2k" {
+		if err := c.HTTP2K.Validate(); err != nil {
+			return err
 		}
 	} else if c.Exporter.Type != "stdout" {
 		if c.Exporter.Target == "" {

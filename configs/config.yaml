@@ -76,7 +76,7 @@ flow:
   shards: 64
 
 exporter:
-  type: "stdout"               # Options: stdout, kafka, ipfix, netflow9, netflow5, sflow
+  type: "stdout"               # Options: stdout, kafka, http2k, ipfix, netflow9, netflow5, sflow
   target: "127.0.0.1"          # For NetFlow / IPFIX / sFlow
   port: 2055
   engine_id: 1
@@ -90,3 +90,14 @@ kafka:
   topic: "rb-flows"            # Unified stream with all directional flow records
   batch_size: 100
   compression: "snappy"        # snappy, lz4, gzip, zstd, none
+
+http2k:                        # JSON flow records to the redborder manager over HTTPS
+  url: ""                      # https://http2k.<cdomain>/rbdata/<sensor_uuid>/rb_flow
+  ca_file: ""                  # PEM with the CA that signs the manager certificate; empty = system CAs
+  insecure: false              # true skips the certificate verification
+  batch_size: 1000             # Flows per request
+  queue_size: 100000           # Flows waiting to be sent; when it is full new flows are discarded
+  workers: 2                   # Parallel requests
+  timeout_sec: 10
+  max_retries: 10              # Per batch, for network errors, 403, 408, 429 and 5xx
+  compression: "zlib"          # zlib, none
