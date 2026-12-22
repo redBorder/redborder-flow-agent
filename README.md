@@ -24,6 +24,7 @@ A high-performance, multi-core network probe and flow exporter written in Go. Ca
   - Deep packet classification recognizing 350+ application protocols (Netflix, YouTube, BitTorrent, Zoom, WireGuard, SSH, Telegram, etc.) while preserving exact domain extraction (`host`).
 - **Export Protocols**:
   - **Apache Kafka & stdout**: Direct streaming of structured JSON flow records with compression (`snappy`, `lz4`, `gzip`, `zstd`).
+  - **http2k**: Batches of the same JSON records sent to the redborder manager over HTTPS, with certificate verification, limited retries and a bounded queue. Discarded flows are counted in `export_dropped_flows`.
   - **IPFIX (RFC 7011)**: Template exporter supporting MACs, VLANs, standard IEs, `isOpenPort` (IE `301`), `tcpRoundTripTime` (IE `302`), `httpHostName` (IE `456`), and `applicationName` (IE `95`).
   - **NetFlow v9**: Dynamic template announcing MACs, VLANs, ports, IPs, flags, `isOpenPort` (Field `301`), `TCP_RTT_MS` (Field `302`), `WEBSITE_URL` (Field `303`), and `APP_PROTOCOL` (Field `304`).
   - **NetFlow v5**: Standards-compliant 5-tuple metrics.
@@ -344,7 +345,7 @@ flow:
   shards: 64
 
 exporter:
-  type: "stdout"               # Options: stdout, kafka, ipfix, netflow9, netflow5, sflow
+  type: "stdout"               # Options: stdout, kafka, http2k, ipfix, netflow9, netflow5, sflow
   target: "127.0.0.1"          # For NetFlow / IPFIX / sFlow
   port: 2055
   engine_id: 1
@@ -358,6 +359,17 @@ kafka:
   topic: "rb-flows"            # Kafka topic for JSON stream
   batch_size: 100
   compression: "snappy"        # snappy, lz4, gzip, zstd, none
+
+http2k:                        # JSON flow records to the redborder manager over HTTPS
+  url: ""                      # https://http2k.<cdomain>/rbdata/<sensor_uuid>/rb_flow
+  ca_file: ""                  # PEM with the CA that signs the manager certificate; empty = system CAs
+  insecure: false              # true skips the certificate verification
+  batch_size: 1000             # Flows per request
+  queue_size: 100000           # Flows waiting to be sent; when it is full new flows are discarded
+  workers: 2                   # Parallel requests
+  timeout_sec: 10
+  max_retries: 10              # Per batch, for network errors, 403, 408, 429 and 5xx
+  compression: "zlib"          # zlib, none
 ```
 
 ---
@@ -404,7 +416,7 @@ curl -s http://127.0.0.1:9100/health
 | Flag | Default | Description |
 | :--- | :--- | :--- |
 | **`--mode`** | `"unidirectional"` | Flow accounting mode: `unidirectional` (Redborder Model A with separate upstream/downstream JSONs) or `bidirectional` |
-| **`--exporter`** | `"stdout"` | Output format: `stdout`, `kafka`, `ipfix`, `netflow9`, `netflow5`, `sflow` |
+| **`--exporter`** | `"stdout"` | Output format: `stdout`, `kafka`, `http2k`, `ipfix`, `netflow9`, `netflow5`, `sflow` |
 | **`--cores`** | `0` (all) | Number of CPU cores / `GOMAXPROCS` to utilize (0 = all available host cores) |
 | **`--cpu-affinity`**| `""` | Pin process threads to specific CPU cores / ranges (e.g. `0-3` or `0,2,4,6`) |
 | **`--inactive-timeout`** | `15` | Inactive flow timeout in seconds before exporting |
@@ -420,6 +432,9 @@ curl -s http://127.0.0.1:9100/health
 | **`--tag2`** | Config file | Override secondary metadata tag |
 | **`--kafka-brokers`**| `"127.0.0.1:9092"` | Comma-separated Kafka broker addresses |
 | **`--kafka-topic`** | `"rb-flows"` | Kafka topic for JSON flow stream |
+| **`--http2k-url`** | Config file | http2k endpoint: `https://http2k.<cdomain>/rbdata/<sensor_uuid>/rb_flow` |
+| **`--http2k-ca-file`** | `""` (system CAs) | PEM file with the CA that signs the http2k certificate |
+| **`--http2k-insecure`** | `false` | Skip the http2k certificate verification |
 | **`--target`** | `"127.0.0.1"` | IPFIX / NetFlow / sFlow collector host |
 | **`--port`** | `2055` | IPFIX / NetFlow / sFlow collector port |
 | **`--pcap`** | `""` | Offline PCAP file to read for offline testing |
@@ -437,6 +452,9 @@ sudo ./bin/redborder-flow-agent --iface eth0 --mode unidirectional --exporter st
 
 # Stream directly to Apache Kafka with sensor metadata
 sudo ./bin/redborder-flow-agent --iface eth0 --mode unidirectional --sensor-name edge_probe_01 --sensor-ip 192.168.1.10 --exporter kafka --kafka-brokers 192.168.1.50:9092 --kafka-topic rb-flows
+
+# Send to the redborder manager over HTTPS
+sudo ./bin/redborder-flow-agent --iface eth0 --exporter http2k --http2k-url https://http2k.redborder.cluster/rbdata/<sensor_uuid>/rb_flow --http2k-ca-file /path/to/ca.pem
 
 # Export IPFIX to collector
 sudo ./bin/redborder-flow-agent --iface eth0 --exporter ipfix --target 192.168.1.100 --port 2055
