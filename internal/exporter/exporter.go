@@ -27,6 +27,8 @@ func NewExporter(cfg *config.Config) (Exporter, error) {
 		return NewSFlowExporter(&cfg.Exporter)
 	case "kafka":
 		return NewKafkaExporter(&cfg.Kafka)
+	case "http2k":
+		return NewHTTP2KExporter(&cfg.HTTP2K)
 	case "stdout":
 		return NewStdoutExporter()
 	default:
